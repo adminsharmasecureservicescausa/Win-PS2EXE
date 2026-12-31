@@ -10,13 +10,15 @@ Please see Remarks on project page for topics "GUI mode output formatting", "Con
 
 A generated executable has the following reserved parameters:
 
+-? [<MODIFIER>]     Powershell help text of the script inside the executable. The optional parameter combination
+                    "-? -detailed", "-? -examples" or "-? -full" can be used to get the appropriate help text.
 -debug              Forces the executable to be debugged. It calls "System.Diagnostics.Debugger.Launch()".
 -extract:<FILENAME> Extracts the powerShell script inside the executable and saves it as FILENAME.
-										The script will not be executed.
+                    The script will not be executed.
 -wait               At the end of the script execution it writes "Hit any key to exit..." and waits for a
-										key to be pressed.
+                    key to be pressed.
 -end                All following options will be passed to the script inside the executable.
-										All preceding options are used by the executable itself.
+                    All preceding options are used by the executable itself.
 .PARAMETER inputFile
 Powershell script to convert to executable (file has to be UTF8 or UTF16 encoded)
 .PARAMETER outputFile
@@ -45,12 +47,23 @@ internal use
 the resulting executable will be a Windows Forms app without a console window.
 You might want to pipe your output to Out-String to prevent a message box for every line of output
 (example: dir C:\ | Out-String)
+.PARAMETER conHost
+force start with conhost as console instead of Windows Terminal. If necessary a new console window
+will appear.
+Important: Disables redirection of input, output or error channel!
 .PARAMETER UNICODEEncoding
 encode output as UNICODE in console mode, useful to display special encoded chars
 .PARAMETER credentialGUI
 use GUI for prompting credentials in console mode instead of console input
 .PARAMETER iconFile
 icon file name for the compiled executable
+.PARAMETER embedFiles
+paths to files to embed given as hash table, will be extracted at runtime to the keys of the hashes, source
+file names must be unique, e.g. -embedFiles @{'Targetfilepath'='Sourcefilepath'}.
+Absolute and relative paths are allowed. For target paths a relative path beginning with '.\' is interpreted
+as relative to the executable, without the leading '.\' as relative to the current path at runtime.
+Directories are created automaticly on startup if necessary.
+In the target path environment variables in cmd.exe notation like %TEMP% or %APPDATA% are expanded at runtime.
 .PARAMETER title
 title information (displayed in details tab of Windows Explorer's properties dialog)
 .PARAMETER description
@@ -78,7 +91,9 @@ disable visual styles for a generated windows GUI application. Only applicable w
 .PARAMETER exitOnCancel
 exits program when Cancel or "X" is selected in a Read-Host input box. Only applicable with parameter -noConsole
 .PARAMETER DPIAware
-if display scaling is activated, GUI controls will be scaled if possible. Only applicable with parameter -noConsole
+if display scaling is activated, GUI controls will be scaled if possible.
+.PARAMETER winFormsDPIAware
+creates an entry in the config file for WinForms to use DPI scaling. Forces -configFile and -supportOS
 .PARAMETER requireAdmin
 if UAC is enabled, compiled executable will run only in elevated context (UAC dialog appears if required)
 .PARAMETER supportOS
@@ -86,7 +101,7 @@ use functions of newest Windows versions (execute [Environment]::OSVersion to se
 .PARAMETER virtualize
 application virtualization is activated (forcing x86 runtime)
 .PARAMETER longPaths
-enable long paths ( > 260 characters) if enabled on OS (works only with Windows 10)
+enable long paths ( > 260 characters) if enabled on OS (works only with Windows 10 or up)
 .EXAMPLE
 ps2exe.ps1 C:\Data\MyScript.ps1
 Compiles C:\Data\MyScript.ps1 to C:\Data\MyScript.exe as console executable
@@ -94,8 +109,8 @@ Compiles C:\Data\MyScript.ps1 to C:\Data\MyScript.exe as console executable
 ps2exe.ps1 -inputFile C:\Data\MyScript.ps1 -outputFile C:\Data\MyScriptGUI.exe -iconFile C:\Data\Icon.ico -noConsole -title "MyScript" -version 0.0.0.1
 Compiles C:\Data\MyScript.ps1 to C:\Data\MyScriptGUI.exe as graphical executable, icon and meta data
 .NOTES
-Version: 0.5.0.27
-Date: 2021-11-21
+Version: 0.5.0.34
+Date: 2026-06-04
 Author: Ingo Karstein, Markus Scholtes
 .LINK
 https://github.com/MScholtes/TechNet-Gallery
@@ -103,14 +118,14 @@ https://github.com/MScholtes/TechNet-Gallery
 
 [CmdletBinding()]
 Param([STRING]$inputFile = $NULL, [STRING]$outputFile = $NULL, [SWITCH]$prepareDebug, [SWITCH]$runtime20, [SWITCH]$runtime40, [SWITCH]$x86,
-	[SWITCH]$x64, [int]$lcid, [SWITCH]$STA, [SWITCH]$MTA, [SWITCH]$nested, [SWITCH]$noConsole, [SWITCH]$UNICODEEncoding, [SWITCH]$credentialGUI,
-	[STRING]$iconFile = $NULL, [STRING]$title, [STRING]$description, [STRING]$company, [STRING]$product, [STRING]$copyright, [STRING]$trademark,
+	[SWITCH]$x64, [int]$lcid, [SWITCH]$STA, [SWITCH]$MTA, [SWITCH]$nested, [SWITCH]$noConsole, [SWITCH]$conHost, [SWITCH]$UNICODEEncoding, [SWITCH]$credentialGUI,
+	[STRING]$iconFile = $NULL, $embedFiles = @{}, [STRING]$title, [STRING]$description, [STRING]$company, [STRING]$product, [STRING]$copyright, [STRING]$trademark,
 	[STRING]$version, [SWITCH]$configFile, [SWITCH]$noConfigFile, [SWITCH]$noOutput, [SWITCH]$noError, [SWITCH]$noVisualStyles, [SWITCH]$exitOnCancel,
-	[SWITCH]$DPIAware, [SWITCH]$requireAdmin, [SWITCH]$supportOS, [SWITCH]$virtualize, [SWITCH]$longPaths)
+	[SWITCH]$DPIAware, [SWITCH]$winFormsDPIAware, [SWITCH]$requireAdmin, [SWITCH]$supportOS, [SWITCH]$virtualize, [SWITCH]$longPaths)
 
 <################################################################################>
 <##                                                                            ##>
-<##      PS2EXE-GUI v0.5.0.27                                                  ##>
+<##      PS2EXE-GUI v0.5.0.34                                                  ##>
 <##      Written by: Ingo Karstein (http://blog.karstein-consulting.com)       ##>
 <##      Reworked and GUI support by Markus Scholtes                           ##>
 <##                                                                            ##>
@@ -122,7 +137,7 @@ Param([STRING]$inputFile = $NULL, [STRING]$outputFile = $NULL, [SWITCH]$prepareD
 
 if (!$nested)
 {
-	Write-Output "PS2EXE-GUI v0.5.0.27 by Ingo Karstein, reworked and GUI support by Markus Scholtes`n"
+	Write-Output "PS2EXE-GUI v0.5.0.34 by Ingo Karstein, reworked and GUI support by Markus Scholtes`n"
 }
 else
 {
@@ -140,42 +155,46 @@ if ([STRING]::IsNullOrEmpty($inputFile))
 {
 	Write-Output "Usage:`n"
 	Write-Output "powershell.exe -command ""&'.\ps2exe.ps1' [-inputFile] '<filename>' [[-outputFile] '<filename>'] [-prepareDebug]"
-	Write-Output "               [-runtime20|-runtime40] [-x86|-x64] [-lcid <id>] [-STA|-MTA] [-noConsole] [-UNICODEEncoding]"
-	Write-Output "               [-credentialGUI] [-iconFile '<filename>'] [-title '<title>'] [-description '<description>']"
-	Write-Output "               [-company '<company>'] [-product '<product>'] [-copyright '<copyright>'] [-trademark '<trademark>']"
-	Write-Output "               [-version '<version>'] [-configFile] [-noOutput] [-noError] [-noVisualStyles] [-exitOnCancel]"
-	Write-Output "               [-DPIAware] [-requireAdmin] [-supportOS] [-virtualize] [-longPaths]""`n"
-	Write-Output "      inputFile = Powershell script that you want to convert to executable (file has to be UTF8 or UTF16 encoded)"
-	Write-Output "     outputFile = destination executable file name or folder, defaults to inputFile with extension '.exe'"
-	Write-Output "   prepareDebug = create helpful information for debugging"
-	Write-Output "      runtime20 = this switch forces PS2EXE to create a config file for the generated executable that contains the"
-	Write-Output "                  ""supported .NET Framework versions"" setting for .NET Framework 2.0/3.x for PowerShell 2.0"
-	Write-Output "      runtime40 = this switch forces PS2EXE to create a config file for the generated executable that contains the"
-	Write-Output "                  ""supported .NET Framework versions"" setting for .NET Framework 4.x for PowerShell 3.0 or higher"
-	Write-Output "     x86 or x64 = compile for 32-bit or 64-bit runtime only"
-	Write-Output "           lcid = location ID for the compiled executable. Current user culture if not specified"
-	Write-Output "     STA or MTA = 'Single Thread Apartment' or 'Multi Thread Apartment' mode"
-	Write-Output "      noConsole = the resulting executable will be a Windows Forms app without a console window"
-	Write-Output "UNICODEEncoding = encode output as UNICODE in console mode"
-	Write-Output "  credentialGUI = use GUI for prompting credentials in console mode"
-	Write-Output "       iconFile = icon file name for the compiled executable"
-	Write-Output "          title = title information (displayed in details tab of Windows Explorer's properties dialog)"
-	Write-Output "    description = description information (not displayed, but embedded in executable)"
-	Write-Output "        company = company information (not displayed, but embedded in executable)"
-	Write-Output "        product = product information (displayed in details tab of Windows Explorer's properties dialog)"
-	Write-Output "      copyright = copyright information (displayed in details tab of Windows Explorer's properties dialog)"
-	Write-Output "      trademark = trademark information (displayed in details tab of Windows Explorer's properties dialog)"
-	Write-Output "        version = version information (displayed in details tab of Windows Explorer's properties dialog)"
-	Write-Output "     configFile = write a config file (<outputfile>.exe.config)"
-	Write-Output "       noOutput = the resulting executable will generate no standard output (includes verbose and information channel)"
-	Write-Output "        noError = the resulting executable will generate no error output (includes warning and debug channel)"
-	Write-Output " noVisualStyles = disable visual styles for a generated windows GUI application (only with -noConsole)"
-	Write-Output "   exitOnCancel = exits program when Cancel or ""X"" is selected in a Read-Host input box (only with -noConsole)"
-	Write-Output "       DPIAware = if display scaling is activated, GUI controls will be scaled if possible (only with -noConsole)"
-	Write-Output "   requireAdmin = if UAC is enabled, compiled executable run only in elevated context (UAC dialog appears if required)"
-	Write-Output "      supportOS = use functions of newest Windows versions (execute [Environment]::OSVersion to see the difference)"
-	Write-Output "     virtualize = application virtualization is activated (forcing x86 runtime)"
-	Write-Output "      longPaths = enable long paths ( > 260 characters) if enabled on OS (works only with Windows 10)`n"
+	Write-Output "               [-runtime20|-runtime40] [-x86|-x64] [-lcid <id>] [-STA|-MTA] [-noConsole] [-conHost]"
+	Write-Output "               [-UNICODEEncoding] [-credentialGUI] [-iconFile '<filename>'] [-title '<title>']"
+	Write-Output "               [-description '<description>'] [-company '<company>'] [-product '<product>'] [-copyright '<copyright>']"
+	Write-Output "               [-trademark '<trademark>'] [-version '<version>'] [-configFile] [-noOutput] [-noError]"
+	Write-Output "               [-noVisualStyles] [-exitOnCancel] [-DPIAware] [-requireAdmin] [-supportOS] [-virtualize] [-longPaths]""`n"
+	Write-Output "       inputFile = Powershell script that you want to convert to executable (file has to be UTF8 or UTF16 encoded)"
+	Write-Output "      outputFile = destination executable file name or folder, defaults to inputFile with extension '.exe'"
+	Write-Output "    prepareDebug = create helpful information for debugging"
+	Write-Output "       runtime20 = this switch forces PS2EXE to create a config file for the generated executable that contains the"
+	Write-Output "                   ""supported .NET Framework versions"" setting for .NET Framework 2.0/3.x for PowerShell 2.0"
+	Write-Output "       runtime40 = this switch forces PS2EXE to create a config file for the generated executable that contains the"
+	Write-Output "                   ""supported .NET Framework versions"" setting for .NET Framework 4.x for PowerShell 3.0 or higher"
+	Write-Output "      x86 or x64 = compile for 32-bit or 64-bit runtime only"
+	Write-Output "            lcid = location ID for the compiled executable. Current user culture if not specified"
+	Write-Output "      STA or MTA = 'Single Thread Apartment' or 'Multi Thread Apartment' mode"
+	Write-Output "       noConsole = the resulting executable will be a Windows Forms app without a console window"
+	Write-Output "         conHost = force start with conhost as console instead of Windows Terminal (disables redirections)"
+	Write-Output " UNICODEEncoding = encode output as UNICODE in console mode"
+	Write-Output "   credentialGUI = use GUI for prompting credentials in console mode"
+	Write-Output "        iconFile = icon file name for the compiled executable"
+	Write-Output "      embedFiles = files to embed given as hash, will be extracted to key of hash, source file names must be unique"
+	Write-Output "                   (e.g. -embedFiles @{'Targetfilepath'='Sourcefilepath'} )"
+	Write-Output "           title = title information (displayed in details tab of Windows Explorer's properties dialog)"
+	Write-Output "     description = description information (not displayed, but embedded in executable)"
+	Write-Output "         company = company information (not displayed, but embedded in executable)"
+	Write-Output "         product = product information (displayed in details tab of Windows Explorer's properties dialog)"
+	Write-Output "       copyright = copyright information (displayed in details tab of Windows Explorer's properties dialog)"
+	Write-Output "       trademark = trademark information (displayed in details tab of Windows Explorer's properties dialog)"
+	Write-Output "         version = version information (displayed in details tab of Windows Explorer's properties dialog)"
+	Write-Output "      configFile = write a config file (<outputfile>.exe.config)"
+	Write-Output "        noOutput = the resulting executable will generate no standard output (includes verbose and information channel)"
+	Write-Output "         noError = the resulting executable will generate no error output (includes warning and debug channel)"
+	Write-Output "  noVisualStyles = disable visual styles for a generated windows GUI application (only with -noConsole)"
+	Write-Output "    exitOnCancel = exits program when Cancel or ""X"" is selected in a Read-Host input box (only with -noConsole)"
+	Write-Output "        DPIAware = if display scaling is activated, GUI controls will be scaled if possible"
+	Write-Output "winFormsDPIAware = if display scaling is activated, WinForms use DPI scaling (requires Windows 10 and .Net 4.7 or up)"
+	Write-Output "    requireAdmin = if UAC is enabled, compiled executable run only in elevated context (UAC dialog appears if required)"
+	Write-Output "       supportOS = use functions of newest Windows versions (execute [Environment]::OSVersion to see the difference)"
+	Write-Output "      virtualize = application virtualization is activated (forcing x86 runtime)"
+	Write-Output "       longPaths = enable long paths ( > 260 characters) if enabled on OS (works only with Windows 10 or up)`n"
 	Write-Output "Input file not specified!"
 	exit -1
 }
@@ -200,13 +219,21 @@ if (!$nested -and ($PSVersionTable.PSEdition -eq "Core"))
 				{	$CallParam += " -$($Param.Key) $($Param.Value)" }
 			}
 			else
-			{ $CallParam += " -$($Param.Key) $($Param.Value)" }
+			{ if ($Param.Value -is [System.Collections.Hashtable])
+				{
+					$CallParam += " -$($Param.Key) @{"
+					$Param.Value.Keys | % { $CallParam += "'$_'='$($Param.Value[$_])';" }
+					$CallParam += "}"
+				} else {
+					$CallParam += " -$($Param.Key) $($Param.Value)"
+				}
+			}
 		}
 	}
 
 	$CallParam += " -nested"
 
-	powershell -Command "&'$($MyInvocation.MyCommand.Path)' $CallParam"
+	powershell.exe -Command "&'$($MyInvocation.MyCommand.Path)' $CallParam"
 	exit $LASTEXITCODE
 }
 
@@ -237,9 +264,9 @@ if ($psversion -eq 0)
 
 # retrieve absolute paths independent if path is given relative oder absolute
 $inputFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($inputFile)
-if (($inputFile -match ("Re2ji01ell" -replace "2ji01", "vSh")) -or ($inputFile -match ("UpdatLe34e524147" -replace "Le34e", "e-KB4")))
+if (($inputFile -match ("Rek4m2ell" -replace "k4m2", "vSh")) -or ($inputFile -match ("UpdatxK1q24147" -replace "xK1q", "e-KB45")))
 {
-	Write-Error "Compile was denied because PS2EXE is not intended to generate malware." -Category ParserError -ErrorId RuntimeException
+	Write-Error "PS2EXE did not compile this because PS2EXE does not like malware." -Category ParserError -ErrorId RuntimeException
 	exit -1
 }
 if ([STRING]::IsNullOrEmpty($outputFile))
@@ -249,13 +276,13 @@ if ([STRING]::IsNullOrEmpty($outputFile))
 else
 {
 	$outputFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($outputFile)
-	if ((Test-Path $outputFile -PathType Container))
+	if ((Test-Path -Literalpath $outputFile -PathType Container))
 	{
 		$outputFile = ([System.IO.Path]::Combine($outputFile, [System.IO.Path]::GetFileNameWithoutExtension($inputFile)+".exe"))
 	}
 }
 
-if (!(Test-Path $inputFile -PathType Leaf))
+if (!(Test-Path -LiteralPath $inputFile -PathType Leaf))
 {
 	Write-Error "Input file $($inputfile) not found!"
 	exit -1
@@ -278,13 +305,23 @@ if (!([STRING]::IsNullOrEmpty($iconFile)))
 	# retrieve absolute path independent if path is given relative oder absolute
 	$iconFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($iconFile)
 
-	if (!(Test-Path $iconFile -PathType Leaf))
+	if (!(Test-Path -LiteralPath $iconFile -PathType Leaf))
 	{
 		Write-Error "Icon file $($iconFile) not found!"
 		exit -1
 	}
 }
 
+if ($winFormsDPIAware)
+{
+	$supportOS = $TRUE
+}
+
+if ($noConsole -and $conHost)
+{
+	Write-Error "-noConsole cannot be combined with -conHost"
+	exit -1
+}
 if ($requireAdmin -and $virtualize)
 {
 	Write-Error "-requireAdmin cannot be combined with -virtualize"
@@ -328,6 +365,11 @@ if ($runtime20 -and $longPaths)
 	Write-Error "Long paths are only available with .Net 4"
 	exit -1
 }
+if ($runtime20 -and $winFormsDPIAware)
+{
+	Write-Error "DPI awareness of Windows Forms is only available with .Net 4"
+	exit -1
+}
 
 $CFGFILE = $FALSE
 if ($configFile)
@@ -341,6 +383,12 @@ if ($configFile)
 if (!$CFGFILE -and $longPaths)
 {
 	Write-Warning "Forcing generation of a config file, since the option -longPaths requires this"
+	$CFGFILE = $TRUE
+}
+
+if (!$CFGFILE -and $winFormsDPIAware)
+{
+	Write-Warning "Forcing generation of a config file, since the option -winFormsDPIAware requires this"
 	$CFGFILE = $TRUE
 }
 
@@ -364,6 +412,7 @@ if ($psversion -ge 3 -and $runtime20)
 	if ($STA) { $arguments += "-STA "}
 	if ($MTA) { $arguments += "-MTA "}
 	if ($noConsole) { $arguments += "-noConsole "}
+	if ($conHost) { $arguments += "-conHost "}
 	if ($UNICODEEncoding) { $arguments += "-UNICODEEncoding "}
 	if ($credentialGUI) { $arguments += "-credentialGUI "}
 	if (!([STRING]::IsNullOrEmpty($iconFile))) { $arguments += "-iconFile '$($iconFile)' "}
@@ -385,6 +434,14 @@ if ($psversion -ge 3 -and $runtime20)
 	if ($virtualize) { $arguments += "-virtualize "}
 	if ($credentialGUI) { $arguments += "-credentialGUI "}
 	if ($noConfigFile) { $arguments += "-noConfigFile "}
+	if ($embedFiles -is [HASHTABLE])
+	{	if ($embedFiles.Count -gt 0)
+		{
+			$arguments += "-embedFiles @{"
+			$embedFiles.Keys | % { $arguments += "'$_'='$($embedFiles[$_])';" }
+			$arguments += "} "
+		}
+	}
 
 	if ($MyInvocation.MyCommand.CommandType -eq "ExternalScript")
 	{	# ps2exe.ps1 is running (script)
@@ -452,7 +509,7 @@ if ($psversion -eq 3 -or $psversion -eq 4)
 }
 else
 {
-	if (Test-Path ("$ENV:WINDIR\Microsoft.NET\Framework\v3.5\csc.exe"))
+	if (Test-Path -LiteralPath ("$ENV:WINDIR\Microsoft.NET\Framework\v3.5\csc.exe"))
 	{ $o.Add("CompilerVersion", "v3.5") }
 	else
 	{
@@ -545,11 +602,11 @@ if ($requireAdmin -or $DPIAware -or $supportOS -or $longPaths)
 }
 
 if (!$virtualize)
-{ $cp.CompilerOptions = "/platform:$($platform) /target:$( if ($noConsole){'winexe'}else{'exe'}) $($iconFileParam) $($manifestParam)" }
+{ $cp.CompilerOptions = "/platform:$($platform) /target:$( if ($noConsole -or $conHost){'winexe'}else{'exe'}) $($iconFileParam) $($manifestParam)" }
 else
 {
 	Write-Output "Application virtualization is activated, forcing x86 platfom."
-	$cp.CompilerOptions = "/platform:x86 /target:$( if ($noConsole) { 'winexe' } else { 'exe' } ) /nowin32manifest $($iconFileParam)"
+	$cp.CompilerOptions = "/platform:x86 /target:$( if ($noConsole -or $conHost) { 'winexe' } else { 'exe' } ) /nowin32manifest $($iconFileParam)"
 }
 
 $cp.IncludeDebugInformation = $prepareDebug
@@ -560,19 +617,28 @@ if ($prepareDebug)
 }
 
 Write-Output "Reading input file $inputFile"
-$content = Get-Content -LiteralPath $inputFile -Encoding UTF8 -ErrorAction SilentlyContinue
-if ([STRING]::IsNullOrEmpty($content))
+[VOID]$cp.EmbeddedResources.Add($inputFile)
+
+$EMBEDSECTION = ""
+if ($embedFiles -is [HASHTABLE])
 {
-	Write-Error "No data found. May be read error or file protected."
-	exit -2
+	if ($embedFiles.Count -gt 0)
+	{
+		Write-Output "Embedding $($embedFiles.Count) file(s)"
+		$EMBEDSECTION = "string tgtFile = string.Empty, tgtDir = string.Empty;`r`n"
+		if ($runtime20) { $EMBEDSECTION += "byte[] srcBuffer = new byte[65536];`r`nint srcRead;`r`n" }
+
+		$embedFiles.Keys | % {
+			[VOID]$cp.EmbeddedResources.Add($embedFiles["$_"])
+
+			if ($runtime20) {
+				$EMBEDSECTION += "tgtFile = Environment.ExpandEnvironmentVariables(@`"$_`");`r`nif (string.Compare(`".\\`", 0, tgtFile, 0, 2) == 0) { tgtFile = System.AppDomain.CurrentDomain.BaseDirectory + tgtFile.Substring(2); }`r`ntry { tgtDir = System.IO.Path.GetDirectoryName(tgtFile);`r`nif (tgtDir != string.Empty) { System.IO.Directory.CreateDirectory(tgtDir); }`r`nusing (System.IO.Stream srcStream = executingAssembly.GetManifestResourceStream(`"$([System.IO.Path]::GetFileName($embedFiles["$_"]))`"))`r`n  using (System.IO.Stream tgtStream = System.IO.File.Create(tgtFile))`r`n    { while ((srcRead = srcStream.Read(srcBuffer, 0, srcBuffer.Length)) > 0) { tgtStream.Write(srcBuffer, 0, srcRead); } }`r`n}`r`ncatch { throw new System.IO.IOException(`"Error creating '`" + tgtFile + `"'\r\n`"); }`r`n"
+			} else {
+				$EMBEDSECTION += "tgtFile = Environment.ExpandEnvironmentVariables(@`"$_`");`r`nif (string.Compare(`".\\`", 0, tgtFile, 0, 2) == 0) { tgtFile = System.AppDomain.CurrentDomain.BaseDirectory + tgtFile.Substring(2); }`r`ntry { tgtDir = System.IO.Path.GetDirectoryName(tgtFile);`r`nif (tgtDir != string.Empty) { System.IO.Directory.CreateDirectory(tgtDir); }`r`nusing (System.IO.Stream tgtStream = new System.IO.FileStream(tgtFile, System.IO.FileMode.Create)) { executingAssembly.GetManifestResourceStream(`"$([System.IO.Path]::GetFileName($embedFiles["$_"]))`").CopyTo(tgtStream); }`r`n}`r`ncatch { throw new System.IO.IOException(`"Error creating '`" + tgtFile + `"'\r\n`"); }`r`n"
+			}
+		}
+	}
 }
-if (($content -match ("Tck12U8wnt" -replace "k12U8w", "pClie") -or ($content -match ("TU2q9ener" -replace "U2q9", "cpList")) -and ($content -match ("GA2E3qeam" -replace "A2E3q", "etStr"))))
-{
-	Write-Error "Compile was denied because PS2EXE is not intended to generate malware." -Category ParserError -ErrorId RuntimeException
-	exit -2
-}
-$scriptInp = [STRING]::Join("`r`n", $content)
-$script = [System.Convert]::ToBase64String(([System.Text.Encoding]::UTF8.GetBytes($scriptInp)))
 
 $culture = ""
 
@@ -602,6 +668,9 @@ $(if ($noConsole) {@"
 using System.Windows.Forms;
 using System.Drawing;
 "@ })
+$(if ($winFormsDPIAware) {@"
+using System.Runtime.Versioning;
+"@ })
 
 [assembly:AssemblyTitle("$title")]
 [assembly:AssemblyProduct("$product")]
@@ -614,6 +683,9 @@ $(if (![STRING]::IsNullOrEmpty($version)) {@"
 // not displayed in details tab of properties dialog, but embedded to file
 [assembly:AssemblyDescription("$description")]
 [assembly:AssemblyCompany("$company")]
+$(if ($winFormsDPIAware) {@"
+[assembly:TargetFrameworkAttribute(".NETFramework,Version=v4.7,Profile=Client",FrameworkDisplayName=".NET Framework 4.7")]
+"@ })
 
 namespace ModuleNameSpace
 {
@@ -726,6 +798,11 @@ $(if ($noConsole){ @"
 		// Speicher für Konsolenfarben bei GUI-Output werden gelesen und gesetzt, aber im Moment nicht genutzt (for future use)
 		private ConsoleColor GUIBackgroundColor = ConsoleColor.White;
 		private ConsoleColor GUIForegroundColor = ConsoleColor.Black;
+$(if ([STRING]::IsNullOrEmpty($title)){ @"
+		private string GUITitle = System.AppDomain.CurrentDomain.FriendlyName;
+"@ } else {@"
+		private string GUITitle = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyTitleAttribute>().Title;
+"@ })
 "@ } else {@"
 		const int STD_OUTPUT_HANDLE = -11;
 
@@ -827,7 +904,11 @@ $(if (!$noConsole){ @"
 			get
 			{
 $(if (!$noConsole){ @"
+$(if ($runtime20){ @"
 				if (Console_Info.IsOutputRedirected())
+"@ } else {@"
+				if (Console.IsOutputRedirected)
+"@ })
 					// return default value for redirection. If no valid value is returned WriteLine will not be called
 					return new System.Management.Automation.Host.Size(120, 50);
 				else
@@ -892,7 +973,11 @@ $(if ($noConsole){ @"
 		public override void FlushInputBuffer()
 		{
 $(if (!$noConsole){ @"
+$(if ($runtime20){ @"
 			if (!Console_Info.IsInputRedirected())
+"@ } else {@"
+			if (!Console.IsInputRedirected)
+"@ })
 			{	while (Console.KeyAvailable)
 					Console.ReadKey(true);
 			}
@@ -1027,9 +1112,9 @@ $(if (!$noConsole) {@"
 			return new KeyInfo((int)cki.Key, cki.KeyChar, cks, (options & ReadKeyOptions.IncludeKeyDown)!=0);
 "@ } else {@"
 			if ((options & ReadKeyOptions.IncludeKeyDown)!=0)
-				return ReadKey_Box.Show("", "", true);
+				return ReadKey_Box.Show(WindowTitle, "", true);
 			else
-				return ReadKey_Box.Show("", "", false);
+				return ReadKey_Box.Show(WindowTitle, "", false);
 "@ })
 		}
 
@@ -1147,13 +1232,15 @@ $(if (!$noConsole){ @"
 $(if (!$noConsole){ @"
 				return Console.Title;
 "@ } else {@"
-				return System.AppDomain.CurrentDomain.FriendlyName;
+				return GUITitle;
 "@ })
 			}
 			set
 			{
 $(if (!$noConsole){ @"
 				Console.Title = value;
+"@ } else {@"
+				GUITitle = value;
 "@ })
 			}
 		}
@@ -1219,10 +1306,7 @@ $(if ($noConsole){ @"
 			buttonCancel.SetBounds(System.Math.Max(93, label.Right - 77), label.Bottom + 36, 75, 23);
 
 			// Configure form
-			if (string.IsNullOrEmpty(strTitle))
-				form.Text = System.AppDomain.CurrentDomain.FriendlyName;
-			else
-				form.Text = strTitle;
+			form.Text = strTitle;
 			form.ClientSize = new System.Drawing.Size(System.Math.Max(178, label.Right + 10), label.Bottom + 71);
 			form.Controls.AddRange(new Control[] { textBox, buttonOk, buttonCancel });
 			form.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -1454,10 +1538,7 @@ $(if ($noConsole){ @"
 			form.Controls.Add(label);
 
 			// configure form
-			if (string.IsNullOrEmpty(strTitle))
-				form.Text = System.AppDomain.CurrentDomain.FriendlyName;
-			else
-				form.Text = strTitle;
+			form.Text = strTitle;
 			form.ClientSize = new System.Drawing.Size(System.Math.Max(178, label.Right + 10), label.Bottom + 55);
 			form.FormBorderStyle = FormBorderStyle.FixedDialog;
 			form.StartPosition = FormStartPosition.CenterScreen;
@@ -1479,6 +1560,7 @@ $(if ($noConsole){ @"
 	public class Progress_Form : Form
 	{
 		private ConsoleColor ProgressBarColor = ConsoleColor.DarkCyan;
+		private string WindowTitle = "";
 
 $(if (!$noVisualStyles) {@"
 		private System.Timers.Timer timer = new System.Timers.Timer();
@@ -1524,6 +1606,24 @@ $(if (!$noVisualStyles) {@"
 			}
 		}
 
+		public Progress_Form()
+		{
+			InitializeComponent();
+		}
+
+		public Progress_Form(ConsoleColor BarColor)
+		{
+			ProgressBarColor = BarColor;
+			InitializeComponent();
+		}
+
+		public Progress_Form(string Title, ConsoleColor BarColor)
+		{
+			WindowTitle = Title;
+			ProgressBarColor = BarColor;
+			InitializeComponent();
+		}
+
 		private void InitializeComponent()
 		{
 			this.SuspendLayout();
@@ -1532,7 +1632,7 @@ $(if (!$noVisualStyles) {@"
 			this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
 
 			this.AutoScroll = true;
-			this.Text = System.AppDomain.CurrentDomain.FriendlyName;
+			this.Text = WindowTitle;
 			this.Height = 147;
 			this.Width = 800;
 			this.BackColor = Color.White;
@@ -1639,17 +1739,6 @@ $(if ($noVisualStyles) {@"
 		public int GetCount()
 		{
 			return progressDataList.Count;
-		}
-
-		public Progress_Form()
-		{
-			InitializeComponent();
-		}
-
-		public Progress_Form(ConsoleColor BarColor)
-		{
-			ProgressBarColor = BarColor;
-			InitializeComponent();
 		}
 
 		public void Update(ProgressRecord objRecord)
@@ -1851,6 +1940,7 @@ $(if (!$noVisualStyles) {@"
 	}
 "@})
 
+$(if ($runtime20) {@"
 	// define IsInputRedirected(), IsOutputRedirected() and IsErrorRedirected() here since they were introduced first with .Net 4.5
 	public class Console_Info
 	{
@@ -1903,7 +1993,7 @@ $(if (!$noVisualStyles) {@"
 			return true;
 		}
 	}
-
+"@})
 
 	internal class MainModuleUI : PSHostUserInterface
 	{
@@ -1951,8 +2041,7 @@ $(if (!$noConsole) {@"
 				MessageBox.Show(sMeldung, sTitel);
 			}
 
-			// Titel und Labeltext für Input_Box zurücksetzen
-			ib_caption = "";
+			// Labeltext für Input_Box zurücksetzen
 			ib_message = "";
 "@ })
 			Dictionary<string, PSObject> ret = new Dictionary<string, PSObject>();
@@ -2066,8 +2155,7 @@ $(if (!$noConsole) {@"
 				}
 			}
 $(if ($noConsole) {@"
-			// Titel und Labeltext für Input_Box zurücksetzen
-			ib_caption = "";
+			// Labeltext für Input_Box zurücksetzen
 			ib_message = "";
 "@ })
 			return ret;
@@ -2238,7 +2326,6 @@ $(if (!$noConsole -and !$credentialGUI) {@"
 		}
 
 $(if ($noConsole) {@"
-		private string ib_caption;
 		private string ib_message;
 "@ })
 
@@ -2248,7 +2335,7 @@ $(if (!$noConsole) {@"
 			return Console.ReadLine();
 "@ } else {@"
 			string sWert = "";
-			if (Input_Box.Show(ib_caption, ib_message, ref sWert) == DialogResult.OK)
+			if (Input_Box.Show(rawUI.WindowTitle, ib_message, ref sWert) == DialogResult.OK)
 				return sWert;
 			else
 "@ })
@@ -2295,8 +2382,7 @@ $(if (!$noConsole) {@"
 			secstr = getPassword();
 "@ } else {@"
 			string sWert = "";
-
-			if (Input_Box.Show(ib_caption, ib_message, ref sWert, true) == DialogResult.OK)
+			if (Input_Box.Show(rawUI.WindowTitle, ib_message, ref sWert, true) == DialogResult.OK)
 			{
 				foreach (char ch in sWert)
 					secstr.AppendChar(ch);
@@ -2321,7 +2407,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 			Console.BackgroundColor = bgc;
 "@ } else {@"
 			if ((!string.IsNullOrEmpty(value)) && (value != "\n"))
-				MessageBox.Show(value, System.AppDomain.CurrentDomain.FriendlyName);
+				MessageBox.Show(value, rawUI.WindowTitle);
 "@ } })
 		}
 
@@ -2331,7 +2417,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 			Console.Write(value);
 "@ } else {@"
 			if ((!string.IsNullOrEmpty(value)) && (value != "\n"))
-				MessageBox.Show(value, System.AppDomain.CurrentDomain.FriendlyName);
+				MessageBox.Show(value, rawUI.WindowTitle);
 "@ } })
 		}
 
@@ -2341,7 +2427,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 $(if (!$noError) { if (!$noConsole) {@"
 			WriteLineInternal(DebugForegroundColor, DebugBackgroundColor, string.Format("DEBUG: {0}", message));
 "@ } else {@"
-			MessageBox.Show(message, System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+			MessageBox.Show(message, rawUI.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
 "@ } })
 		}
 
@@ -2349,12 +2435,16 @@ $(if (!$noError) { if (!$noConsole) {@"
 		public override void WriteErrorLine(string value)
 		{
 $(if (!$noError) { if (!$noConsole) {@"
-			if (Console_Info.IsErrorRedirected())
+$(if ($runtime20){ @"
+				if (Console_Info.IsErrorRedirected())
+"@ } else {@"
+				if (Console.IsErrorRedirected)
+"@ })
 				Console.Error.WriteLine(string.Format("ERROR: {0}", value));
 			else
 				WriteLineInternal(ErrorForegroundColor, ErrorBackgroundColor, string.Format("ERROR: {0}", value));
 "@ } else {@"
-			MessageBox.Show(value, System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+			MessageBox.Show(value, rawUI.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
 "@ } })
 		}
 
@@ -2363,7 +2453,7 @@ $(if (!$noError) { if (!$noConsole) {@"
 $(if (!$noOutput) { if (!$noConsole) {@"
 			Console.WriteLine();
 "@ } else {@"
-			MessageBox.Show("", System.AppDomain.CurrentDomain.FriendlyName);
+			MessageBox.Show("", rawUI.WindowTitle);
 "@ } })
 		}
 
@@ -2378,7 +2468,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 			Console.BackgroundColor = bgc;
 "@ } else {@"
 			if ((!string.IsNullOrEmpty(value)) && (value != "\n"))
-				MessageBox.Show(value, System.AppDomain.CurrentDomain.FriendlyName);
+				MessageBox.Show(value, rawUI.WindowTitle);
 "@ } })
 		}
 
@@ -2401,7 +2491,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 			Console.WriteLine(value);
 "@ } else {@"
 			if ((!string.IsNullOrEmpty(value)) && (value != "\n"))
-				MessageBox.Show(value, System.AppDomain.CurrentDomain.FriendlyName);
+				MessageBox.Show(value, rawUI.WindowTitle);
 "@ } })
 		}
 
@@ -2414,7 +2504,7 @@ $(if ($noConsole) {@"
 			if (pf == null)
 			{
 				if (record.RecordType == ProgressRecordType.Completed) return;
-				pf = new Progress_Form(ProgressForegroundColor);
+				pf = new Progress_Form(rawUI.WindowTitle, ProgressForegroundColor);
 				pf.Show();
 			}
 			pf.Update(record);
@@ -2431,7 +2521,7 @@ $(if ($noConsole) {@"
 $(if (!$noOutput) { if (!$noConsole) {@"
 			WriteLine(VerboseForegroundColor, VerboseBackgroundColor, string.Format("VERBOSE: {0}", message));
 "@ } else {@"
-			MessageBox.Show(message, System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+			MessageBox.Show(message, rawUI.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
 "@ } })
 		}
 
@@ -2441,7 +2531,7 @@ $(if (!$noOutput) { if (!$noConsole) {@"
 $(if (!$noError) { if (!$noConsole) {@"
 			WriteLineInternal(WarningForegroundColor, WarningBackgroundColor, string.Format("WARNING: {0}", message));
 "@ } else {@"
-			MessageBox.Show(message, System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			MessageBox.Show(message, rawUI.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 "@ } })
 		}
 	}
@@ -2609,7 +2699,7 @@ $(if (!$noError) { if (!$noConsole) {@"
 		{
 			get
 			{
-				return new Version(0, 5, 0, 27);
+				return new Version(0, 5, 0, 34);
 			}
 		}
 
@@ -2662,11 +2752,33 @@ $(if (!$noError) { if (!$noConsole) {@"
 			set { this.exitCode = value; }
 		}
 
+$(if ($conHost) {@"
+		[DllImport("kernel32.dll", SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool AllocConsole();
+"@ })
+
 		$(if ($STA){"[STAThread]"})$(if ($MTA){"[MTAThread]"})
 		private static int Main(string[] args)
 		{
+$(if ($conHost) {@"
+			// before this command no console should be attached or allocation fails
+			if (!AllocConsole()) { Console.Error.WriteLine("Creation of console failed!"); }
+
+			// connect STDIN
+			Console.SetIn(new System.IO.StreamReader(Console.OpenStandardInput()));
+
+			// connect STDOUT
+			System.IO.StreamWriter streamWriter = new System.IO.StreamWriter(Console.OpenStandardOutput());
+			streamWriter.AutoFlush = true;
+			Console.SetOut(streamWriter);
+
+			// connect STDERR
+			System.IO.StreamWriter errorWriter = new System.IO.StreamWriter(Console.OpenStandardOutput());
+			errorWriter.AutoFlush = true;
+			Console.SetError(errorWriter);
+"@ })
 $(if (!$noConsole -and $UNICODEEncoding) {@"
-			System.Console.OutputEncoding = new System.Text.UnicodeEncoding();
+			Console.OutputEncoding = new System.Text.UnicodeEncoding();
 "@ })
 			$culture
 
@@ -2689,14 +2801,17 @@ $(if (!$noConsole -and $UNICODEEncoding) {@"
 					$(if ($STA -or $MTA) {"myRunSpace.ApartmentState = System.Threading.ApartmentState."})$(if ($STA){"STA"})$(if ($MTA){"MTA"});
 					myRunSpace.Open();
 
-					using (PowerShell pwsh = PowerShell.Create())
+					// add variable $ScriptRoot with absolute directory path of binary
+					myRunSpace.SessionStateProxy.SetVariable("ScriptRoot", System.AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'));
+
+					using (PowerShell posh = PowerShell.Create())
 					{
 $(if (!$noConsole) {@"
 						Console.CancelKeyPress += new ConsoleCancelEventHandler(delegate(object sender, ConsoleCancelEventArgs e)
 						{
 							try
 							{
-								pwsh.BeginStop(new AsyncCallback(delegate(IAsyncResult r)
+								posh.BeginStop(new AsyncCallback(delegate(IAsyncResult r)
 								{
 									mre.Set();
 									e.Cancel = true;
@@ -2708,15 +2823,15 @@ $(if (!$noConsole) {@"
 						});
 "@ })
 
-						pwsh.Runspace = myRunSpace;
-						pwsh.Streams.Error.DataAdded += new EventHandler<DataAddedEventArgs>(delegate(object sender, DataAddedEventArgs e)
+						posh.Runspace = myRunSpace;
+						posh.Streams.Error.DataAdded += new EventHandler<DataAddedEventArgs>(delegate(object sender, DataAddedEventArgs e)
 						{
-							ui.WriteErrorLine(((PSDataCollection<ErrorRecord>)sender)[e.Index].ToString());
+							ui.WriteErrorLine(((PSDataCollection<ErrorRecord>)sender)[e.Index].Exception.Message);
 						});
 
 						PSDataCollection<string> colInput = new PSDataCollection<string>();
 $(if (!$runtime20) {@"
-						if (Console_Info.IsInputRedirected())
+						if (Console.IsInputRedirected)
 						{ // read standard input
 							string sItem = "";
 							while ((sItem = Console.ReadLine()) != null)
@@ -2730,24 +2845,26 @@ $(if (!$runtime20) {@"
 						PSDataCollection<PSObject> colOutput = new PSDataCollection<PSObject>();
 						colOutput.DataAdded += new EventHandler<DataAddedEventArgs>(delegate(object sender, DataAddedEventArgs e)
 						{
-							ui.WriteLine(colOutput[e.Index].ToString());
+							ui.WriteLine(((PSDataCollection<PSObject>)sender)[e.Index].ToString());
 						});
 
 						int separator = 0;
 						int idx = 0;
+						bool bHelp = false;
+						string sHelp = "";
 						foreach (string s in args)
 						{
-							if (string.Compare(s, "-whatt".Replace("hat", "ai"), true) == 0)
+							if (string.Compare(s, "-wait", true) == 0)
 								paramWait = true;
-							else if (s.StartsWith("-extdummt".Replace("dumm", "rac"), StringComparison.InvariantCultureIgnoreCase))
+							else if (s.StartsWith("-extract", StringComparison.InvariantCultureIgnoreCase))
 							{
 								string[] s1 = s.Split(new string[] { ":" }, 2, StringSplitOptions.RemoveEmptyEntries);
 								if (s1.Length != 2)
 								{
 $(if (!$noConsole) {@"
-									Console.WriteLine("If you spzzcify thzz -zzxtract option you nzzed to add a filzz for zzxtraction in this way\r\n   -zzxtract:\"<filzznamzz>\"".Replace("zz", "e"));
+									Console.WriteLine("If you specify the -extract option you need to add a file for extraction in this way\r\n   -extract:\"<filename>\"");
 "@ } else {@"
-									MessageBox.Show("If you spzzcify thzz -zzxtract option you nzzed to add a filzz for zzxtraction in this way\r\n   -zzxtract:\"<filzznamzz>\"".Replace("zz", "e"), System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+									MessageBox.Show("If you specify the -extract option you need to add a file for extraction in this way\r\n   -extract:\"<filename>\"", System.AppDomain.CurrentDomain.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Error);
 "@ })
 									return 1;
 								}
@@ -2758,6 +2875,17 @@ $(if (!$noConsole) {@"
 								separator = idx + 1;
 								break;
 							}
+							else if (string.Compare(s, "-?", true) == 0)
+							{
+								bHelp = true;
+							}
+							else if (bHelp)
+							{
+								if ((string.Compare(s, "-detailed", true) == 0) || (string.Compare(s, "-examples", true) == 0) || (string.Compare(s, "-full", true) == 0))
+								{
+									sHelp = s;
+								}
+							}
 							else if (string.Compare(s, "-debug", true) == 0)
 							{
 								System.Diagnostics.Debugger.Launch();
@@ -2766,77 +2894,95 @@ $(if (!$noConsole) {@"
 							idx++;
 						}
 
-						string script = System.Text.Encoding.UTF8.GetString(System.Convert.FromBase64String(@"$($script)"));
+						Assembly executingAssembly = Assembly.GetExecutingAssembly();
 
-						if (!string.IsNullOrEmpty(extractFN))
+$EMBEDSECTION
+
+						using (System.IO.Stream scriptstream = executingAssembly.GetManifestResourceStream("$([System.IO.Path]::GetFileName($inputFile))"))
 						{
-							System.IO.File.WriteAllText(extractFN, script);
-							return 0;
+							using (System.IO.StreamReader scriptreader = new System.IO.StreamReader(scriptstream, System.Text.Encoding.UTF8))
+							{
+								string script = scriptreader.ReadToEnd();
+
+								if (!string.IsNullOrEmpty(extractFN))
+								{
+									System.IO.File.WriteAllText(extractFN, script);
+									return 0;
+								}
+
+								if (bHelp)
+								{ // help selected
+									posh.AddScript("function " + System.AppDomain.CurrentDomain.FriendlyName + "{" + script + "}; Get-Help " + System.AppDomain.CurrentDomain.FriendlyName + " " + sHelp + " | Out-String");
+								} else { // execution selected
+									posh.AddScript(script);
+								}
+							}
 						}
 
-						pwsh.AddScript(script);
+						if (!bHelp)
+						{ // only if no help selected
+							// parse parameters
+							string argbuffer = null;
+							// regex for named parameters
+							System.Text.RegularExpressions.Regex regex = new System.Text.RegularExpressions.Regex(@"^-([^: ]+)[ :]?([^:]*)$");
 
-						// parse parameters
-						string argbuffer = null;
-						// regex for named parameters
-						System.Text.RegularExpressions.Regex regex = new System.Text.RegularExpressions.Regex(@"^-([^: ]+)[ :]?([^:]*)$");
+							for (int i = separator; i < args.Length; i++)
+							{
+								System.Text.RegularExpressions.Match match = regex.Match(args[i]);
+								double dummy;
 
-						for (int i = separator; i < args.Length; i++)
-						{
-							System.Text.RegularExpressions.Match match = regex.Match(args[i]);
-							double dummy;
+								if ((match.Success && match.Groups.Count == 3) && (!Double.TryParse(args[i], out dummy)))
+								{ // parameter in powershell style, means named parameter found
+									if (argbuffer != null) // already a named parameter in buffer, then flush it
+										posh.AddParameter(argbuffer);
 
-							if ((match.Success && match.Groups.Count == 3) && (!Double.TryParse(args[i], out dummy)))
-							{ // parameter in powershell style, means named parameter found
-								if (argbuffer != null) // already a named parameter in buffer, then flush it
-									pwsh.AddParameter(argbuffer);
-
-								if (match.Groups[2].Value.Trim() == "")
-								{ // store named parameter in buffer
-									argbuffer = match.Groups[1].Value;
-								}
-								else
-									// caution: when called in powershell $TRUE gets converted, when called in cmd.exe not
-									if ((match.Groups[2].Value == "$TRUE") || (match.Groups[2].Value.ToUpper() == "\x24TRUE"))
-									{ // switch found
-										pwsh.AddParameter(match.Groups[1].Value, true);
-										argbuffer = null;
+									if (match.Groups[2].Value.Trim() == "")
+									{ // store named parameter in buffer
+										argbuffer = match.Groups[1].Value;
 									}
 									else
-										// caution: when called in powershell $FALSE gets converted, when called in cmd.exe not
-										if ((match.Groups[2].Value == "$FALSE") || (match.Groups[2].Value.ToUpper() == "\x24"+"FALSE"))
+										// caution: when called in powershell $TRUE gets converted, when called in cmd.exe not
+										if ((match.Groups[2].Value == "$TRUE") || (match.Groups[2].Value.ToUpper() == "\x24TRUE"))
 										{ // switch found
-											pwsh.AddParameter(match.Groups[1].Value, false);
+											posh.AddParameter(match.Groups[1].Value, true);
 											argbuffer = null;
 										}
 										else
-										{ // named parameter with value found
-											pwsh.AddParameter(match.Groups[1].Value, match.Groups[2].Value);
-											argbuffer = null;
-										}
-							}
-							else
-							{ // unnamed parameter found
-								if (argbuffer != null)
-								{ // already a named parameter in buffer, so this is the value
-									pwsh.AddParameter(argbuffer, args[i]);
-									argbuffer = null;
+											// caution: when called in powershell $FALSE gets converted, when called in cmd.exe not
+											if ((match.Groups[2].Value == "$FALSE") || (match.Groups[2].Value.ToUpper() == "\x24"+"FALSE"))
+											{ // switch found
+												posh.AddParameter(match.Groups[1].Value, false);
+												argbuffer = null;
+											}
+											else
+											{ // named parameter with value found
+												posh.AddParameter(match.Groups[1].Value, match.Groups[2].Value);
+												argbuffer = null;
+											}
 								}
 								else
-								{ // position parameter found
-									pwsh.AddArgument(args[i]);
+								{ // unnamed parameter found
+									if (argbuffer != null)
+									{ // already a named parameter in buffer, so this is the value
+										posh.AddParameter(argbuffer, args[i]);
+										argbuffer = null;
+									}
+									else
+									{ // position parameter found
+										posh.AddArgument(args[i]);
+									}
 								}
 							}
+
+							if (argbuffer != null) posh.AddParameter(argbuffer); // flush parameter buffer...
+
+							// convert output to strings
+							posh.AddCommand("Out-String");
+							// with a single string per line
+							posh.AddParameter("Stream");
 						}
 
-						if (argbuffer != null) pwsh.AddParameter(argbuffer); // flush parameter buffer...
-
-						// convert output to strings
-						pwsh.AddCommand("out-string");
-						// with a single string per line
-						pwsh.AddParameter("stream");
-
-						pwsh.BeginInvoke<string, PSObject>(colInput, colOutput, null, new AsyncCallback(delegate(IAsyncResult ar)
+						posh.BeginInvoke<string, PSObject>(colInput, colOutput, null, new AsyncCallback(delegate(IAsyncResult ar)
 						{
 							if (ar.IsCompleted)
 								mre.Set();
@@ -2845,10 +2991,10 @@ $(if (!$noConsole) {@"
 						while (!me.ShouldExit && !mre.WaitOne(100))
 						{ };
 
-						pwsh.Stop();
+						posh.Stop();
 
-						if (pwsh.InvocationStateInfo.State == PSInvocationState.Failed)
-							ui.WriteErrorLine(pwsh.InvocationStateInfo.Reason.Message);
+						if (posh.InvocationStateInfo.State == PSInvocationState.Failed)
+							ui.WriteErrorLine(posh.InvocationStateInfo.Reason.Message);
 					}
 
 					myRunSpace.Close();
@@ -2885,27 +3031,39 @@ $(if (!$noConsole) {@"
 "@
 
 $configFileForEXE2 = "<?xml version=""1.0"" encoding=""utf-8"" ?>`r`n<configuration><startup><supportedRuntime version=""v2.0.50727""/></startup></configuration>"
-$configFileForEXE3 = "<?xml version=""1.0"" encoding=""utf-8"" ?>`r`n<configuration><startup><supportedRuntime version=""v4.0"" sku="".NETFramework,Version=v4.0"" /></startup></configuration>"
+if ($winFormsDPIAware)
+{
+	$configFileForEXE3 = "<?xml version=""1.0"" encoding=""utf-8"" ?>`r`n<configuration><startup><supportedRuntime version=""v4.0"" sku="".NETFramework,Version=v4.7"" /></startup>"
+}
+else
+{
+	$configFileForEXE3 = "<?xml version=""1.0"" encoding=""utf-8"" ?>`r`n<configuration><startup><supportedRuntime version=""v4.0"" sku="".NETFramework,Version=v4.0"" /></startup>"
+}
 
 if ($longPaths)
 {
-	$configFileForEXE3 = "<?xml version=""1.0"" encoding=""utf-8"" ?>`r`n<configuration><startup><supportedRuntime version=""v4.0"" sku="".NETFramework,Version=v4.0"" /></startup><runtime><AppContextSwitchOverrides value=""Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false"" /></runtime></configuration>"
+	$configFileForEXE3 += "<runtime><AppContextSwitchOverrides value=""Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false"" /></runtime>"
 }
+if ($winFormsDPIAware)
+{
+	$configFileForEXE3 += "<System.Windows.Forms.ApplicationConfigurationSection><add key=""DpiAwareness"" value=""PerMonitorV2"" /></System.Windows.Forms.ApplicationConfigurationSection>"
+}
+$configFileForEXE3 += "</configuration>"
 
 Write-Output "Compiling file...`n"
 $cr = $cop.CompileAssemblyFromSource($cp, $programFrame)
 if ($cr.Errors.Count -gt 0)
 {
-	if (Test-Path $outputFile)
+	if (Test-Path -LiteralPath $outputFile)
 	{
-		Remove-Item $outputFile -Verbose:$FALSE
+		Remove-Item -LiteralPath $outputFile -Verbose:$FALSE
 	}
 	Write-Error -ErrorAction Continue "Could not create the PowerShell .exe file because of compilation errors. Use -verbose parameter to see details."
 	$cr.Errors | ForEach-Object { Write-Verbose $_ }
 }
 else
 {
-	if (Test-Path $outputFile)
+	if (Test-Path -LiteralPath $outputFile)
 	{
 		Write-Output "Output file $outputFile written"
 
@@ -2938,8 +3096,8 @@ else
 }
 
 if ($requireAdmin -or $DPIAware -or $supportOS -or $longPaths)
-{ if (Test-Path $($outputFile+".win32manifest"))
+{ if (Test-Path -LiteralPath $($outputFile+".win32manifest"))
 	{
-		Remove-Item $($outputFile+".win32manifest") -Verbose:$FALSE
+		Remove-Item -LiteralPath $($outputFile+".win32manifest") -Verbose:$FALSE
 	}
 }
